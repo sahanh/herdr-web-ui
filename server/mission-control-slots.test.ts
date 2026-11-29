@@ -47,6 +47,33 @@ it("pins, swaps and empties slots, in a private file", async () => {
   expect(s.read()).toEqual({ "4": lead });
 });
 
+it("replaces the whole list in one write, packed from 1", async () => {
+  const { store: s } = store();
+  const a = { id: "m1/w2/w2:t7", label: "lead" };
+  const b = { id: "m1/w2/w2:t8", label: "ship" };
+  const c = { id: "m2/w1/w1:t1", label: "meals" };
+  await call(s, "PUT", `${route}/1`, a);
+  await call(s, "PUT", `${route}/4`, b);
+  const res = await call(s, "PUT", route, { slots: [b, c, a] });
+  expect(res.status).toBe(200);
+  expect(s.read()).toEqual({ "1": b, "2": c, "3": a });
+  await call(s, "PUT", route, { slots: [b, a] });
+  expect(s.read()).toEqual({ "1": b, "2": a });
+  await call(s, "PUT", route, { slots: [] });
+  expect(s.read()).toEqual({});
+});
+
+it("refuses a list it cannot keep", async () => {
+  const { store: s } = store();
+  const a = { id: "x", label: "a" };
+  await call(s, "PUT", `${route}/1`, a);
+  expect((await call(s, "PUT", route, { slots: [a, a] })).status).toBe(400);
+  expect((await call(s, "PUT", route, { slots: Array.from({ length: 10 }, (_, i) => ({ id: `x${i}`, label: "a" })) })).status).toBe(400);
+  expect((await call(s, "PUT", route, { slots: [{ id: "" , label: "a" }] })).status).toBe(400);
+  expect((await call(s, "PUT", route, { slots: "no" })).status).toBe(400);
+  expect(s.read()).toEqual({ "1": a });
+});
+
 it("refuses slots it cannot keep", async () => {
   const { store: s } = store();
   const ok = { id: "x", label: "a" };
