@@ -22,3 +22,29 @@ export function tabDropBoundary(rects: readonly { left: number; right: number }[
   const before = rects.findIndex((rect) => x < (rect.left + rect.right) / 2);
   return before < 0 ? rects.length : before;
 }
+
+/**
+ * A tab group moves as one block: herdr moves one tab at a time, so its tabs go one by one.
+ * `anchor` is the first tab outside the block at or after the drop boundary (null: the end).
+ * Moving the block's own tabs never shifts the others, so each step can aim at it.
+ */
+export function blockTarget(ids: readonly string[], members: readonly string[], boundary: number): { order: string[]; block: string[]; anchor: string | null } | null {
+  const block = ids.filter((id) => members.includes(id));
+  if (!block.length || !Number.isInteger(boundary) || boundary < 0 || boundary > ids.length) return null;
+  const anchor = ids.slice(boundary).find((id) => !members.includes(id)) ?? null;
+  const rest = ids.filter((id) => !members.includes(id));
+  const at = anchor === null ? rest.length : rest.indexOf(anchor);
+  return { order: [...rest.slice(0, at), ...block, ...rest.slice(at)], block, anchor };
+}
+
+/** The next move toward a block's target, last tab first: each goes just before the one after it
+ * in the block (the last, before the anchor), so a placed tab stays placed. null when it's there. */
+export function nextBlockMove(ids: readonly string[], block: readonly string[], anchor: string | null): { tabId: string; boundary: number } | null {
+  for (let i = block.length - 1; i >= 0; i--) {
+    const next = i === block.length - 1 ? anchor : block[i + 1]!;
+    const boundary = next === null ? ids.length : ids.indexOf(next);
+    if (boundary < 0) return null;
+    if (movedTabOrder(ids, block[i]!, boundary)) return { tabId: block[i]!, boundary };
+  }
+  return null;
+}

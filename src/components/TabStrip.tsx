@@ -101,7 +101,9 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, onNe
   const panes = rosterPanes(snapshot.panes.filter((pane) => pane.workspace_id === workspace.workspace_id), selectedPane.pane_id);
   // The snapshot order is authoritative; number identifies a tab and does not change on a move.
   const tabs = snapshot.tabs.filter((tab) => tab.workspace_id === workspace.workspace_id);
+  // a group's chip drags its tabs as one: the key is "group:<id>", as its drop key is
   const reorder = useTabReorder({ owner: `${machineId}:${workspace.workspace_id}`, tabs, strip, moveTab,
+    blockOf: (key) => key.startsWith("group:") ? groups.find((group) => `group:${group.id}` === key)?.tabs.map((tab) => tab.tab_id) ?? null : null,
     failed: (reason) => setError(t("Move failed: {reason}", { reason: said(reason) })),
     stale: () => setError(t("Tab order did not refresh. Try again.")),
   });
@@ -538,7 +540,7 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, onNe
     const active = group.tabs.some((tab) => tab.tab_id === selectedPane.tab_id);
     const open = openGroupId === group.id;
     return (
-      <div className={`tab-strip-item tab-strip-group${active ? " is-active" : ""}${open ? " is-open" : ""}${dropClass(`group:${group.id}`)}`} key={`group:${group.id}`}
+      <div className={`tab-strip-item tab-strip-group${active ? " is-active" : ""}${open ? " is-open" : ""}${reorder.drag?.tabId === `group:${group.id}` ? " is-dragging" : ""}${dropClass(`group:${group.id}`)}`} key={`group:${group.id}`}
         data-boundary={group.tabs[0] ? tabs.indexOf(group.tabs[0]) : tabs.length} data-drop-key={`group:${group.id}`}>
         {editingGroup?.groupId === group.id ? (
           <input
@@ -571,8 +573,14 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, onNe
             aria-keyshortcuts="Shift+F10 F2"
             tabIndex={active ? 0 : -1}
             title={t("{n} tabs", { n: group.tabs.length })}
+            onPointerDown={(event) => reorder.onPointerDown(event, `group:${group.id}`)}
+            onPointerMove={reorder.onPointerMove}
+            onPointerUp={reorder.onPointerUp}
+            onPointerCancel={reorder.cancelDrag}
+            onLostPointerCapture={reorder.cancelDrag}
+            onDragStart={(event) => event.preventDefault()}
             onMouseDown={(event) => { if (event.button === 2 || (event.button === 0 && event.ctrlKey)) event.preventDefault(); }}
-            onClick={(event) => { if (event.ctrlKey) return; event.currentTarget.focus({ preventScroll: true }); toggleGroup(group); }}
+            onClick={(event) => { if (reorder.consumeClick(event.detail) || event.ctrlKey) return; event.currentTarget.focus({ preventScroll: true }); toggleGroup(group); }}
             onContextMenu={(event) => { event.preventDefault(); openGroupMenu(event, group); }}
           >
             <Layers className="tab-strip-group-icon" aria-hidden="true" />

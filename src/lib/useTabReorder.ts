@@ -1,19 +1,22 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import type { HerdrTab, TabMoved } from "../../shared/protocol.ts";
-import { adjacentTabBoundary, movedTabOrder, tabDropBoundary } from "./tabOrder.ts";
+import { adjacentTabBoundary, blockTarget, movedTabOrder, nextBlockMove, tabDropBoundary } from "./tabOrder.ts";
 
-/** `before` / `after`: the drop key of the item the insertion line is drawn beside, in the dragged row */
+/** `tabId`: the dragged tab, or a tab group's chip ("group:<id>", see `blockOf`). `before` /
+ * `after`: the drop key of the item the insertion line is drawn beside, in the dragged row */
 type Drag = { tabId: string; boundary: number | null; before: string | null; after: string | null };
 type Drop = Omit<Drag, "tabId">;
 type Press = { tabId: string; pointerId: number; element: HTMLElement; x: number; y: number; startX: number; startY: number; started: boolean };
 type Operation = { expected: string | null; settled: boolean; timer?: number };
 
 /** A drag previews only an insertion line. Herdr's next snapshot owns the actual order. */
-export function useTabReorder({ owner, tabs, strip, moveTab, failed, stale }: {
+export function useTabReorder({ owner, tabs, strip, moveTab, blockOf, failed, stale }: {
   owner: string;
   tabs: HerdrTab[];
   strip: RefObject<HTMLDivElement>;
   moveTab: (tabId: string, boundary: number) => Promise<TabMoved>;
+  /** a dragged key that stands for several tabs (a tab group's chip): their ids; else null */
+  blockOf: (key: string) => string[] | null;
   failed: (error: unknown) => void;
   stale: () => void;
 }) {
@@ -64,16 +67,17 @@ export function useTabReorder({ owner, tabs, strip, moveTab, failed, stale }: {
     suppressClick.current = false;
   }, [owner]);
 
-  const requestMove = (tabId: string, boundary: number): void => {
-    if (operation.current || !movedTabOrder(current.current.ids, tabId, boundary)) return;
+  // One gated operation: `work` sends the move(s) and answers herdr's final order.
+  const operate = (work: (saved: typeof current.current, live: () => boolean) => Promise<string[]>): void => {
     cancelDrag();
     const saved = current.current;
     const op: Operation = { expected: null, settled: false };
     operation.current = op;
     setMoving(true);
-    void saved.moveTab(tabId, boundary).then((result) => {
-      if (operation.current !== op || current.current.owner !== saved.owner) return;
-      op.expected = JSON.stringify(result.tabs.map((tab) => tab.tab_id));
+    const live = (): boolean => operation.current === op && current.current.owner === saved.owner;
+    void work(saved, live).then((order) => {
+      if (!live()) return;
+      op.expected = JSON.stringify(order);
       op.settled = true;
       if (current.current.key === op.expected) finishOperation(op);
       // Concurrent native edits may supersede this order before it is published. Give the gate
@@ -84,9 +88,31 @@ export function useTabReorder({ owner, tabs, strip, moveTab, failed, stale }: {
         current.current.stale();
       }, 8000);
     }).catch((reason: unknown) => {
-      if (operation.current !== op || current.current.owner !== saved.owner) return;
+      if (!live()) return;
       finishOperation(op);
       saved.failed(reason);
+    });
+  };
+  const requestMove = (tabId: string, boundary: number): void => {
+    if (operation.current) return;
+    const members = blockOf(tabId);
+    if (members) return requestBlockMove(members, boundary);
+    if (!movedTabOrder(current.current.ids, tabId, boundary)) return;
+    operate(async (saved) => (await saved.moveTab(tabId, boundary)).tabs.map((tab) => tab.tab_id));
+  };
+  // A tab group's tabs, one move each, each from the order herdr answered the last with.
+  const requestBlockMove = (members: string[], boundary: number): void => {
+    const target = blockTarget(current.current.ids, members, boundary);
+    if (!target || JSON.stringify(target.order) === current.current.key) return;
+    operate(async (saved, live) => {
+      let order = saved.ids;
+      for (let steps = 0; steps <= target.block.length; steps++) {
+        const step = nextBlockMove(order, target.block, target.anchor);
+        if (!step) return order;
+        order = (await saved.moveTab(step.tabId, step.boundary)).tabs.map((tab) => tab.tab_id);
+        if (!live()) return order;
+      }
+      throw new Error("the group's tabs did not settle");
     });
   };
   const moveAdjacent = (tabId: string, direction: -1 | 1): void => {
